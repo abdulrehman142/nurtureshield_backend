@@ -20,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from nurtureshield.policy import normalize
 from nurtureshield.service import ModelUnavailable, predictor
 
 logger = logging.getLogger(__name__)
@@ -132,7 +133,8 @@ class AnalyzeInput(BaseModel):
         ) or "\\" in value:
             raise ValueError("Enter a URL without spaces or control characters.")
         try:
-            parsed = urlsplit(value if "://" in value else "//" + value)
+            normalize(value)
+            parsed = urlsplit(value if re.match(r"^https?://", value, re.I) else "//" + value)
             if parsed.scheme and parsed.scheme.lower() not in ("http", "https"):
                 raise ValueError()
             host = parsed.hostname
@@ -161,7 +163,8 @@ class AnalyzeInput(BaseModel):
 class Analysis(BaseModel):
     url: str
     prediction: Literal["malicious", "legitimate"]
-    malicious_probability: float = Field(ge=0, le=1)
+    decision_source: Literal["trusted_host", "model"]
+    malicious_probability: float | None = Field(ge=0, le=1)
     risk_level: Literal["high", "elevated", "moderate", "low"]
     observed_characteristics: list[str]
 

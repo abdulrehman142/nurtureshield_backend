@@ -12,7 +12,9 @@ browser extension and the NurtureNet frontend.
 ```
 
 It returns the submitted URL, `malicious`/`legitimate` classification,
-malicious probability, risk level, and descriptive URL characteristics.
+malicious probability, risk level, descriptive URL characteristics, and
+`decision_source`. Trusted-host results use `decision_source: "trusted_host"`
+and `malicious_probability: null`. Scored results use `decision_source: "model"`.
 
 The endpoint validates allowed origins from `NURTURESHIELD_ALLOWED_ORIGINS`.
 Chrome extension origins must also be listed in
@@ -38,7 +40,7 @@ and validates it against
 - Model: `HistGradientBoostingClassifier`
 - Features: exactly 31
 - Schema: `nurtureshield-corrected-v1`
-- Threshold: `0.30`
+- Threshold: `0.50`. Lower scores are legitimate / low. Malicious scores are moderate from 0.50, elevated from 0.65, and high from 0.80. Exact configured host matches on standard ports return legitimate / low with a null probability.
 - Legitimate class: `0`
 - Malicious class: `1`
 - `uses_https`: not present
@@ -50,9 +52,5 @@ Training augmentation is not performed at runtime.
 
 ## Development
 
-```sh
-NurtureShield/backend/.venv/bin/python -m pip install -r NurtureShield/backend/requirements.txt
-NurtureShield/backend/.venv/bin/python -m uvicorn NurtureShield.backend.app:app \
-  --host 127.0.0.1 --port 8010 --reload
-NurtureShield/backend/.venv/bin/python -m pytest NurtureShield/backend/tests -q
-```
+See [README.md](README.md) for standalone setup, client configuration,
+and test commands.

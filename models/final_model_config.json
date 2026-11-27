@@ -36,7 +36,7 @@
     "url_entropy",
     "hostname_entropy"
   ],
-  "threshold": 0.3,
+  "threshold": 0.5,
   "label_mapping": {
     "benign": 0,
     "phishing": 1,
@@ -48,7 +48,7 @@
   "scheme_canonicalization_enabled": true,
   "training_augmentation": "host-only counterfactuals generated from benign training URLs",
   "uses_https_removed": true,
-  "threshold_policy": "model threshold selected on validation; prefer candidates with malicious recall >= 0.90 and precision >= 0.45, then maximize F1",
+  "threshold_policy": "Class demo operating point; archived training metrics retain their original thresholds.",
   "split": "70/15/15 registered-domain-aware GroupShuffleSplit, frozen seed 42",
   "rows": {
     "train": 447691,
@@ -67,5 +67,14 @@
   "python": "3.11.16",
   "sklearn": "1.9.1",
   "numpy": "2.4.6",
-  "pandas": "3.1.0"
+  "pandas": "3.1.0",
+  "trusted_hosts": [
+    "google.com",
+    "youtube.com",
+    "m.youtube.com",
+    "wikipedia.org",
+    "en.wikipedia.org",
+    "ur.wikipedia.org",
+    "khanacademy.org"
+  ]
 }

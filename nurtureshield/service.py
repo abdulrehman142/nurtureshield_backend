@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 
+from .policy import normalize
 from .features import FEATURE_NAMES, SCHEMA_VERSION, feature_frame
 from .characteristics import explain_url_features
 
@@ -23,6 +24,7 @@ class ModelBundle:
     threshold: float
     feature_names: tuple[str, ...]
     malicious_index: int
+    trusted_hosts: frozenset[str]
 
 
 def validate_config(config):
@@ -41,7 +43,7 @@ def validate_config(config):
         or type(threshold) not in (int, float)
         or not math.isfinite(threshold)
         or not 0 < threshold < 1
-        or threshold != 0.30
+        or threshold != 0.50
         or config.get("label_mapping")
         != {"benign": 0, "phishing": 1, "defacement": 1, "malware": 1}
     ):
@@ -85,6 +87,7 @@ class Predictor:
                 float(config["threshold"]),
                 tuple(config["feature_names"]),
                 classes.index(config["label_mapping"]["phishing"]),
+                frozenset(config["trusted_hosts"]),
             )
             return self._bundle
         except Exception as exc:
@@ -93,7 +96,14 @@ class Predictor:
     def predict(self, url):
         with self._lock:
             bundle = self._load()
-            frame = feature_frame([url])
+            host, canonical, standard_port = normalize(url)
+            if standard_port and host in bundle.trusted_hosts:
+                return {
+                    "url": url, "prediction": "legitimate", "risk_level": "low",
+                    "decision_source": "trusted_host", "malicious_probability": None,
+                    "observed_characteristics": [f"{host} matches the configured trusted-host list."],
+                }
+            frame = feature_frame([canonical])
             if tuple(frame.columns) != bundle.feature_names or frame.shape != (1, 31):
                 raise ValueError("Extractor schema mismatch")
             from threadpoolctl import threadpool_limits
@@ -111,15 +121,16 @@ def result_for(url, features, probability, threshold):
         raise ValueError("Invalid model probability")
     return {
         "url": url,
+        "decision_source": "model",
         "prediction": "malicious" if probability >= threshold else "legitimate",
         "malicious_probability": probability,
         "risk_level": (
             "high"
             if probability >= 0.80
             else "elevated"
-            if probability >= 0.50
+            if probability >= 0.65
             else "moderate"
-            if probability >= 0.20
+            if probability >= threshold
             else "low"
         ),
         "observed_characteristics": explain_url_features(features),

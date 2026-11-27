@@ -28,7 +28,7 @@ def test_corrected_feature_contract():
 def test_configured_artifacts_and_threshold():
     config = json.loads((MODEL_DIR / "final_model_config.json").read_text())
     assert config["feature_count"] == 31
-    assert config["threshold"] == 0.30
+    assert config["threshold"] == 0.50
     assert config["canonicalization_version"] == SCHEMA_VERSION
     assert config["uses_https_removed"] is True
     assert (MODEL_DIR / "hist_gradient_boosting.joblib").is_file()
@@ -46,7 +46,7 @@ def test_model_inference_does_not_use_network(monkeypatch):
 
 @pytest.mark.parametrize(
     "probability, prediction",
-    [(0.2999, "legitimate"), (0.30, "malicious"), (1.0, "malicious")],
+    [(0.4999, "legitimate"), (0.50, "malicious"), (1.0, "malicious")],
 )
 def test_threshold(probability, prediction):
     assert (
@@ -54,7 +54,7 @@ def test_threshold(probability, prediction):
             "example.com",
             extract_url_features("example.com"),
             probability,
-            0.30,
+            0.50,
         )["prediction"]
         == prediction
     )
@@ -73,6 +73,7 @@ def test_api_returns_analysis_and_rejects_invalid_urls():
             "prediction",
             "malicious_probability",
             "risk_level",
+            "decision_source",
             "observed_characteristics",
         }
         invalid = client.post(
@@ -163,3 +164,20 @@ def test_extension_ids_are_exactly_allowlisted():
         assert not application._extension_origin_allowed(
             f"chrome-extension://{'b' * 32}"
         )
+
+
+def test_api_trust_and_normalization():
+    with TestClient(app) as client:
+        def check(url):
+            response = client.post("/api/v1/nurtureshield/analyze", json={"url": url},
+                                   headers={"Origin": "http://localhost:3000"})
+            assert response.status_code == 200
+            return response.json()
+
+        for url in ("google.com", "www.google.com", "https://www.youtube.com/watch?v=abc",
+                    "en.wikipedia.org/wiki/Flower", "khanacademy.org"):
+            result = check(url)
+            assert (result["prediction"], result["risk_level"]) == ("legitimate", "low")
+            assert result["malicious_probability"] is None
+        assert check("www.example.com?page=2")["malicious_probability"] == check("example.com")["malicious_probability"]
+        assert check("google.com.example.org")["decision_source"] == "model"
