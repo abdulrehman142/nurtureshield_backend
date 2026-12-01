@@ -1,0 +1,10 @@
+# Registrable domains for comparison only. Host trust is configured separately.
+amazon.com
+apple.com
+github.com
+google.com
+khanacademy.org
+microsoft.com
+paypal.com
+wikipedia.org
+youtube.com

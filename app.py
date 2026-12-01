@@ -9,10 +9,8 @@ import re
 import secrets
 import time
 from contextlib import asynccontextmanager
-from ipaddress import ip_address
 from threading import Lock
 from typing import Literal
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,11 +22,10 @@ from nurtureshield.policy import normalize
 from nurtureshield.service import ModelUnavailable, predictor
 
 logger = logging.getLogger(__name__)
-MAX_URL_LENGTH = 8192
 DEFAULT_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
 DEFAULT_RATE_LIMIT_REQUESTS = 60
 DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 60
-DEFAULT_MAX_REQUEST_BODY_BYTES = 16 * 1024
+DEFAULT_MAX_REQUEST_BODY_BYTES = 1024 * 1024
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -122,39 +119,13 @@ def _check_rate_limit(request: Request) -> None:
 
 class AnalyzeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    url: str = Field(strict=True, min_length=1, max_length=MAX_URL_LENGTH)
+    url: str = Field(strict=True, min_length=1)
 
     @field_validator("url")
     @classmethod
     def valid_url(cls, value: str) -> str:
-        value = value.strip()
-        if not value or any(
-            c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value
-        ) or "\\" in value:
-            raise ValueError("Enter a URL without spaces or control characters.")
         try:
             normalize(value)
-            parsed = urlsplit(value if re.match(r"^https?://", value, re.I) else "//" + value)
-            if parsed.scheme and parsed.scheme.lower() not in ("http", "https"):
-                raise ValueError()
-            host = parsed.hostname
-            if not host:
-                raise ValueError()
-            if parsed.port is not None and not 1 <= parsed.port <= 65535:
-                raise ValueError()
-            try:
-                ip_address(host)
-            except ValueError:
-                labels = host.rstrip(".").encode("idna").decode("ascii").split(".")
-                if len(labels) < 2 or any(
-                    not re.fullmatch(
-                        r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label
-                    )
-                    for label in labels
-                ):
-                    raise ValueError()
-                if all(label.isdigit() for label in labels):
-                    raise ValueError()
         except (ValueError, UnicodeError):
             raise ValueError("Enter a valid HTTP(S) URL or domain name.") from None
         return value
@@ -163,7 +134,7 @@ class AnalyzeInput(BaseModel):
 class Analysis(BaseModel):
     url: str
     prediction: Literal["malicious", "legitimate"]
-    decision_source: Literal["trusted_host", "model"]
+    decision_source: Literal["trusted_host", "lookalike_host", "model"]
     malicious_probability: float | None = Field(ge=0, le=1)
     risk_level: Literal["high", "elevated", "moderate", "low"]
     observed_characteristics: list[str]
@@ -187,6 +158,30 @@ app.add_middleware(
     allow_methods=["POST", "OPTIONS"],
     allow_headers=["content-type", "x-nurtureshield-api-key"],
 )
+
+
+class RequestBodyLimit:
+    """Count actual incoming bytes, including requests sent without Content-Length."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > MAX_REQUEST_BODY_BYTES:
+                raise HTTPException(413, "Request body is too large.")
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+app.add_middleware(RequestBodyLimit)
 
 
 @app.exception_handler(RequestValidationError)

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 
-from .policy import normalize
+from . import policy
 from .features import FEATURE_NAMES, SCHEMA_VERSION, feature_frame
 from .characteristics import explain_url_features
 
@@ -96,14 +96,23 @@ class Predictor:
     def predict(self, url):
         with self._lock:
             bundle = self._load()
-            host, canonical, standard_port = normalize(url)
-            if standard_port and host in bundle.trusted_hosts:
+            address = policy.normalize(url)
+            source, observations = policy.inspect(address, policy.BRANDS)
+            frame = feature_frame([address.model_text])
+            features = frame.iloc[0].to_dict()
+            trusted = address.host.removeprefix("www.") in bundle.trusted_hosts
+            if trusted and address.standard_port and not observations:
                 return {
-                    "url": url, "prediction": "legitimate", "risk_level": "low",
-                    "decision_source": "trusted_host", "malicious_probability": None,
-                    "observed_characteristics": [f"{host} matches the configured trusted-host list."],
+                    "url": url,
+                    "prediction": "legitimate",
+                    "risk_level": "low",
+                    "decision_source": "trusted_host",
+                    "malicious_probability": None,
+                    "observed_characteristics": [
+                        f"{address.host} matches the configured trusted-host list.",
+                        *explain_url_features(features),
+                    ],
                 }
-            frame = feature_frame([canonical])
             if tuple(frame.columns) != bundle.feature_names or frame.shape != (1, 31):
                 raise ValueError("Extractor schema mismatch")
             from threadpoolctl import threadpool_limits
@@ -113,7 +122,11 @@ class Predictor:
             if probabilities.shape != (1, 2):
                 raise ValueError("Invalid model response shape")
             probability = float(probabilities[0, bundle.malicious_index])
-        return result_for(url, frame.iloc[0].to_dict(), probability, bundle.threshold)
+        result = result_for(url, features, probability, bundle.threshold)
+        if source:
+            result.update(decision_source=source, risk_level="high", prediction="malicious")
+        result["observed_characteristics"][:0] = observations
+        return result
 
 
 def result_for(url, features, probability, threshold):

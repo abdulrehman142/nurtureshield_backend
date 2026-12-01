@@ -1,0 +1,137 @@
+diff --git a/frontend/api.js b/frontend/api.js
+index 28205df..89d91eb 100644
+--- a/frontend/api.js
++++ b/frontend/api.js
+@@ -1,4 +1,4 @@
+-import { API_ORIGIN, REQUEST_TIMEOUT_MS, MAX_URL_LENGTH } from "./config.js";
++import { API_ORIGIN, REQUEST_TIMEOUT_MS } from "./config.js";
+ 
+ export class ShieldError extends Error {
+   constructor(code, message) { super(message); this.code = code; }
+@@ -7,8 +7,8 @@ export class ShieldError extends Error {
+ export function validateUrl(value) {
+   if (typeof value !== "string" || !value.trim()) throw new ShieldError("validation", "Paste a link to check.");
+   const text = value.trim();
+-  if (text.length > MAX_URL_LENGTH || /[\s\u0000-\u001f\u007f\\]/u.test(text)) {
+-    throw new ShieldError("validation", "Enter a link of up to 8,192 characters without spaces or control characters.");
++  if (/[\s\u0000-\u001f\u007f\\]/u.test(text)) {
++    throw new ShieldError("validation", "Enter a link without spaces or control characters.");
+   }
+   try {
+     const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+@@ -22,8 +22,10 @@ export function validateUrl(value) {
+ export function validateAssessment(data) {
+   const trusted = data?.decision_source === "trusted_host";
+   const validScore = trusted ? data.malicious_probability === null && data.prediction === "legitimate"
+-    : Number.isFinite(data?.malicious_probability) && data.malicious_probability >= 0 && data.malicious_probability <= 1;
+-  if (!data || typeof data.url !== "string" || data.url.length > MAX_URL_LENGTH ||
++    : data?.decision_source === "lookalike_host"
++      ? data.malicious_probability === null && data.prediction === "malicious" && data.risk_level === "high"
++      : Number.isFinite(data?.malicious_probability) && data.malicious_probability >= 0 && data.malicious_probability <= 1;
++  if (!data || typeof data.url !== "string" ||
+       !["malicious", "legitimate"].includes(data.prediction) ||
+       !validScore || ((data.prediction === "legitimate") !== (data.risk_level === "low")) ||
+       !["low", "moderate", "elevated", "high"].includes(data.risk_level) ||
+@@ -51,6 +53,7 @@ export function createApiClient({ origin = API_ORIGIN, fetchImpl = globalThis.fe
+         ...options, credentials: "include", cache: "no-store", redirect: "error", signal: controller.signal,
+       });
+       if (response.status === 403) throw new ShieldError("forbidden", "Access denied. Ask the administrator to allow this extension ID.");
++      if (response.status === 413) throw new ShieldError("size", "This link exceeds the server request limit.");
+       if (response.status === 422) throw new ShieldError("validation", "Enter a valid HTTP(S) URL or domain name.");
+       if (response.status === 429) throw new ShieldError("rate", "Too many checks. Please wait and try again.");
+       if (!response.ok) throw new ShieldError("service", "NurtureShield is temporarily unavailable. Please try again later.");
+diff --git a/frontend/config.js b/frontend/config.js
+index f78e2b0..f4f46ea 100644
+--- a/frontend/config.js
++++ b/frontend/config.js
+@@ -2,4 +2,3 @@
+ // For deployment, update this, manifest host_permissions and CSP connect-src together.
+ export const API_ORIGIN = "https://nurtureshield-backend.onrender.com";
+ export const REQUEST_TIMEOUT_MS = 25000;
+-export const MAX_URL_LENGTH = 8192;
+\ No newline at end of file
+diff --git a/frontend/controller.js b/frontend/controller.js
+index e9c79dd..debcb5e 100644
+--- a/frontend/controller.js
++++ b/frontend/controller.js
+@@ -17,7 +17,7 @@ export function createController(browser, analyze, { now = Date.now, makeId = ()
+     const all = await browser.storage.session.get(null);
+     const jobs = Object.entries(all).filter(([key]) => key.startsWith(PREFIX)).sort((a, b) => b[1].createdAt - a[1].createdAt);
+     await browser.storage.session.remove(jobs.filter(([, job], index) => now() - job.createdAt > MAX_AGE || index >= 19).map(([key]) => key));
+-    const job = { id, createdAt: now(), url: info.linkUrl.slice(0, 8192), phase: "loading" };
++    const job = { id, createdAt: now(), url: info.linkUrl, phase: "loading" };
+     await browser.storage.session.set({ [key]: job });
+     // Only our own extension UI is opened, never info.linkUrl or info.pageUrl.
+     await browser.tabs.create({ url: browser.runtime.getURL(`popup.html?job=${encodeURIComponent(id)}`) });
+diff --git a/frontend/popup.html b/frontend/popup.html
+index 49bd9ca..8446c69 100644
+--- a/frontend/popup.html
++++ b/frontend/popup.html
+@@ -17,7 +17,7 @@
+     </section>
+     <form id="checker" novalidate>
+       <label for="url">Link to check</label>
+-      <input id="url" type="text" inputmode="url" maxlength="8192" placeholder="Paste or enter a web address" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="error">
++      <input id="url" type="text" inputmode="url" placeholder="Paste or enter a web address" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="error">
+       <button id="check" class="primary" type="submit"><span id="check-label">Check Link</span><span class="button-arrow" aria-hidden="true">↗</span><span class="spinner" aria-hidden="true"></span></button>
+       <button id="current-tab" class="text-button current-tab" type="button"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14"/></svg>Use current tab</button>
+     </form>
+diff --git a/frontend/popup.js b/frontend/popup.js
+index 25488d0..78fef89 100644
+--- a/frontend/popup.js
++++ b/frontend/popup.js
+@@ -41,11 +41,13 @@ function showResult(data) {
+   $("verdict").textContent = malicious ? "Potentially malicious link detected" : "No malicious URL pattern detected";
+   const trusted = result.decision_source === "trusted_host";
+   if (trusted) $("verdict").textContent = "Allowed by trusted-host policy";
+-  $("score").hidden = trusted;
++  const scored = result.malicious_probability !== null;
++  if (result.decision_source === "lookalike_host") $("verdict").textContent = "Lookalike domain detected";
++  $("score").hidden = !scored;
+   $("checked-url").textContent = result.url;
+   $("full-url").textContent = result.url;
+   document.querySelector(".url-details").open = false;
+-  $("probability").textContent = trusted ? "Not scored" : `${(result.malicious_probability * 100).toFixed(1)}%`;
++  $("probability").textContent = !scored ? "Not scored" : `${(result.malicious_probability * 100).toFixed(1)}%`;
+   $("score").setAttribute("aria-valuenow", String(result.malicious_probability * 100));
+   $("score").setAttribute("aria-valuetext", `${(result.malicious_probability * 100).toFixed(1)}% malicious probability`);
+   $("score-fill").style.width = `${result.malicious_probability * 100}%`;
+diff --git a/frontend/presentation.js b/frontend/presentation.js
+index aeaed2f..6889118 100644
+--- a/frontend/presentation.js
++++ b/frontend/presentation.js
+@@ -7,6 +7,7 @@ export function displayError(error) {
+     auth: "Sign in to NurtureShield to check links with NurtureShield.",
+     forbidden: "This check isn’t available for your account. Please try again or contact support.",
+     network: "We couldn’t reach NurtureShield. Please try again shortly.",
++    size: "This link exceeds the server request limit.",
+     service: "NurtureShield is temporarily unavailable. Please try again shortly.",
+     response: "We couldn’t read this result. Please try again.",
+     timeout: "This check is taking longer than expected. Please try again.",
+diff --git a/frontend/tests/api.test.mjs b/frontend/tests/api.test.mjs
+index 6828f41..65f1c55 100644
+--- a/frontend/tests/api.test.mjs
++++ b/frontend/tests/api.test.mjs
+@@ -61,6 +61,7 @@ test("scheme-less, Unicode and IPv6 URLs are accepted without changing text", ()
+ 
+ for (const [status, code] of [
+   [403, "forbidden"],
++  [413, "size"],
+   [422, "validation"],
+   [429, "rate"],
+   [500, "service"],
+@@ -111,3 +112,14 @@ test("trusted-host decisions have no numerical model score", () => {
+   assert.throws(() => validateAssessment({ ...trusted, risk_level: "high" }));
+   assert.throws(() => validateAssessment({ ...result, risk_level: "moderate" }));
+ });
++
++test("long links and lookalike results survive a complete client request", async () => {
++  const url = "https://rnicrosoft.com/" + "a".repeat(32000);
++  const verdict = { ...result, url, prediction: "malicious", risk_level: "high",
++    decision_source: "lookalike_host", malicious_probability: null };
++  const analyze = createApiClient({ fetchImpl: async (_, options) => {
++    assert.equal(JSON.parse(options.body).url, url);
++    return json(verdict);
++  } });
++  assert.deepEqual(await analyze(url), verdict);
++});
